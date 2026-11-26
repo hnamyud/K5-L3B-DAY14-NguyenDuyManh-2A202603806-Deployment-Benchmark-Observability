@@ -63,32 +63,52 @@ content-type: application/json
 ### Exercise 2.1: Trả lời 4 câu hỏi về Dockerfile (`02-docker/develop/Dockerfile`)
 
 1. **Base image là gì?**
-   -
+   - `python:3.11` (full Debian + Python 3.11 distribution, bao gồm nhiều công cụ hệ thống/build không cần thiết ở runtime nên dung lượng lớn ~1+ GB).
 2. **Working directory là gì?**
-   -
+   - `/app` (đặt bằng `WORKDIR /app`; mọi lệnh `COPY`, `RUN`, `CMD` sau đó đều chạy tương đối trong thư mục này).
 3. **Tại sao `COPY requirements.txt` trước khi `COPY` source code?**
-   -
+   - Để tận dụng **Docker layer cache**. `requirements.txt` ít thay đổi hơn source code (`app.py`). Khi chỉ sửa code mà không đổi thư viện, Docker tái sử dụng cache của layer `RUN pip install -r requirements.txt` và chỉ rebuild các layer copy code phía sau, giúp build nhanh hơn rất nhiều.
 4. **`CMD` vs `ENTRYPOINT` khác nhau thế nào?**
-   -
+   - `ENTRYPOINT` định nghĩa tiến trình chính cố định của container (khó bị ghi đè trừ khi truyền cờ `--entrypoint`).
+   - `CMD` định nghĩa lệnh chạy mặc định (hoặc tham số mặc định cho `ENTRYPOINT`) và **dễ dàng bị ghi đè** khi truyền tham số ở cuối lệnh `docker run <image> <cmd>`.
 
 ### Exercise 2.2: Kết quả build và gọi container develop
 
 ```bash
-# Output curl -X POST "http://localhost:8000/ask?question=What+is+Docker"
+# Build từ gốc repo & chạy container:
+docker build -f 02-docker/develop/Dockerfile -t my-agent:develop .
+docker run --rm -p 8000:8000 my-agent:develop
+
+# Test:
+curl -i -s -X POST "http://localhost:8000/ask?question=What+is+Docker"
+```
+
+```http
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 07:51:27 GMT
+server: uvicorn
+content-length: 103
+content-type: application/json
+
+{"answer":"Container là cách đóng gói app để chạy ở mọi nơi. Build once, run anywhere!"}
 ```
 
 ### Exercise 2.3: Multi-stage build & So sánh kích thước image
 
-- **Stage 1 (`builder`) làm gì:**
-- **Stage 2 (`runtime`) làm gì:**
+- **Stage 1 (`builder` — `FROM python:3.11-slim AS builder`):** Cài build tools (`gcc`, `libpq-dev`) và chạy `pip install --no-cache-dir --user -r requirements.txt` để biên dịch & cài toàn bộ Python packages vào `/root/.local`.
+- **Stage 2 (`runtime` — `FROM python:3.11-slim AS runtime`):** Tạo user non-root (`appuser`), chỉ `COPY --from=builder /root/.local /home/appuser/.local` cùng source code (`main.py`, `utils/mock_llm.py`), thêm `HEALTHCHECK` và chạy `uvicorn` với 2 workers dưới quyền `appuser`.
 - **Tại sao image nhỏ hơn:**
+  1. Dùng base `python:3.11-slim` thay vì `python:3.11` full.
+  2. Loại bỏ hoàn toàn compiler (`gcc`, `libpq-dev`, headers, build cache) ở stage `builder` — không mang vào image cuối, vừa giảm mạnh dung lượng vừa giảm bề mặt tấn công bảo mật.
 - **Kết quả đo thực tế (`docker images my-agent`):**
-  - `my-agent:develop`: `[X] MB`
-  - `my-agent:advanced`: `[Y] MB`
-  - Chênh lệch giảm: `[Z]%`
+  - `my-agent:develop`: **1.67 GB** (`1,590.5 MiB` / `1,667,783,984 bytes`)
+  - `my-agent:advanced`: **240 MB** (`228.7 MiB` / `239,815,338 bytes`)
+  - Chênh lệch giảm: **85.6%**
 
 ```text
-# Dán output `docker images my-agent` tại đây
+REPOSITORY   TAG        IMAGE ID       SIZE
+my-agent     advanced   cacee8f23a39   240MB
+my-agent     develop    684eeb18081a   1.67GB
 ```
 
 ### Exercise 2.4: Docker Compose stack (`02-docker/production/`)
@@ -96,13 +116,56 @@ content-type: application/json
 **Sơ đồ kiến trúc các service (Agent, Redis, Qdrant, Nginx):**
 
 ```text
-Client ──▶ ...
+                         ┌──────────────────────────────┐
+                         │  Docker network: internal    │
+                         │                              │
+Client ──(:80/:443)──▶ Nginx ──(:8000)──▶ Agent (FastAPI) ──(:6379)──▶ Redis (redis_data)
+                         │                     │        │
+                         │                     └─(:6333)┴──▶ Qdrant (qdrant_data)
+                         └──────────────────────────────┘
 ```
+
+- **Các service được khởi động:** `nginx` (cổng public `80`, `443`, reverse proxy + rate limit + security headers), `agent` (cổng nội bộ `8000`, chỉ giao tiếp qua `internal` network, `depends_on` `redis` & `qdrant` ở trạng thái `service_healthy`), `redis` (`6379`, persistent volume `redis_data`), `qdrant` (`6333`, persistent volume `qdrant_data`).
+- **Cách giao tiếp:** Qua Docker DNS trên bridge network `internal` bằng tên service (`http://agent:8000`, `redis://redis:6379/0`, `http://qdrant:6333`).
 
 **Kết quả test qua Nginx (`/health` và `/ask`):**
 
-```bash
-# Dán output curl http://localhost/health và curl -X POST http://localhost/ask
+```text
+NAME                       SERVICE   STATUS                            PORTS
+k5-day14-docker-agent-1    agent     Up 2 seconds (health: starting)   8000/tcp
+k5-day14-docker-nginx-1    nginx     Up 2 seconds                      0.0.0.0:80->80/tcp, [::]:80->80/tcp, 0.0.0.0:443->443/tcp, [::]:443->443/tcp
+k5-day14-docker-qdrant-1   qdrant    Up 13 seconds (healthy)           6333-6334/tcp
+k5-day14-docker-redis-1    redis     Up 13 seconds (healthy)           6379/tcp
+```
+
+```http
+# GET http://localhost/health
+HTTP/1.1 200 OK
+Server: nginx
+Date: Thu, 26 Nov 2026 08:00:53 GMT
+Content-Type: application/json
+Content-Length: 95
+Connection: keep-alive
+X-Frame-Options: DENY
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 1; mode=block
+
+{"status":"ok","uptime_seconds":1.1,"version":"2.0.0","timestamp":"2026-11-26T08:00:53.133144"}
+```
+
+```http
+# POST http://localhost/ask  -d '{"question":"Explain microservices"}'
+HTTP/1.1 200 OK
+Server: nginx
+Date: Thu, 26 Nov 2026 08:01:27 GMT
+Content-Type: application/json
+Content-Length: 103
+Connection: keep-alive
+X-Frame-Options: DENY
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 1; mode=block
+
+{"answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận."}
 ```
 
 ---
@@ -226,3 +289,4 @@ POST /ask (with key) -> 200
 | --- | --- | --- | --- | --- |
 | 1 | Tổng quan / CP1–CP8 | Phân tích yêu cầu lab Day 14, lộ trình CP1–CP8 và tạo khung `MISSION_ANSWERS.md` | Tổng hợp rubric, hợp đồng Part 6, lưu ý K5 và file khung trống | Kiểm tra lại đối chiếu với `CHECKPOINTS.md`, `RUBRIC.md`, `SUBMISSION.md` |
 | 2 | CP1 (Part 1) | Chạy thực tế bản develop và điền mục Part 1 vào `MISSION_ANSWERS.md` | Output `curl -i` thực tế (`200 OK`), 6 anti-pattern kèm dòng code đối chiếu và bảng so sánh Develop vs Production | Đối chiếu lại từng dòng code trong `01-localhost-vs-production/develop/app.py` và `production/` |
+| 3 | CP2 (Part 2) | Build 2 Docker image (`develop`, `advanced`), chạy stack Docker Compose 4 service và điền mục Part 2 | Số đo thật (`1.67GB` → `240MB`, giảm `85.6%`), output curl container & Nginx (`200 OK`), sơ đồ kiến trúc và 4 câu trả lời 2.1 | Kiểm tra lại `docker images`, chạy test `/health` và `/ask` qua Nginx rồi `docker compose down` sạch |
