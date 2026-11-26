@@ -317,26 +317,90 @@ referrer-policy: strict-origin-when-cross-origin
 
 ### Exercise 5.1: Health check (`/health`) vs Readiness check (`/ready`)
 
--
+- **Liveness probe (`GET /health`):** Kiểm tra tiến trình app còn sống hay không (luôn trả `200 OK` khi process đang chạy, không phụ thuộc Redis hay DB). Nếu `/health` fail hoặc timeout, nền tảng (Docker, Kubernetes, Railway, Render) sẽ **restart container**.
+- **Readiness probe (`GET /ready`):** Kiểm tra instance đã sẵn sàng nhận traffic chưa (ví dụ: đã load xong model, kết nối được Redis/DB, không đang trong quá trình shutdown). Nếu fail, endpoint trả **`503 Service Unavailable`** để load balancer **tạm ngừng route traffic** vào instance này nhưng **không restart** container.
+- **Tách biệt 2 probe là bắt buộc** vì nếu Redis tạm mất kết nối mà `/health` cũng fail, platform sẽ restart liên tục toàn bộ container (crash loop) thay vì chỉ tạm ngừng route qua `/ready`.
 
 ### Exercise 5.2: Graceful Shutdown (`SIGTERM`)
 
--
+- Khi container orchestrator thực hiện rolling deploy hoặc scale down, nó gửi tín hiệu **`SIGTERM`** (khác `SIGKILL` không thể bắt).
+- Trong `05-scaling-reliability/develop/app.py`, `lifespan` kết hợp middleware `track_requests` và `timeout_graceful_shutdown=30` của `uvicorn` thực hiện đúng quy trình 4 bước:
+  1. Đặt `_is_ready = False` để `/ready` trả `503` (load balancer ngừng gửi request mới).
+  2. Theo dõi `_in_flight_requests` và chờ toàn bộ request đang xử lý hoàn tất (tối đa 30s).
+  3. Đóng sạch tài nguyên / kết nối.
+  4. Thoát tiến trình với **exit code `0`** (không làm đứt ngang request đang chạy của người dùng).
 
 ### Exercise 5.3: Stateless Design (Redis vs In-memory RAM)
 
--
+- **Vấn đề khi lưu state trong RAM (`conversation_history = {}`):** Mỗi container/instance có vùng nhớ riêng. Khi scale ngang nhiều instance sau load balancer, request 1 của user vào `instance-A`, request 2 vào `instance-B` sẽ không thấy lịch sử hội thoại; đồng thời restart container sẽ mất toàn bộ dữ liệu.
+- **Giải pháp Stateless (`05-scaling-reliability/production/app.py`):** Tách toàn bộ session/history ra **Redis** (`save_session` dùng `setex` có TTL 3600s, `load_session` đọc từ Redis). Bất kỳ instance nào cũng có thể xử lý mọi request của mọi user một cách đồng nhất.
 
 ### Exercise 5.4 & 5.5: Load Balancing (`--scale agent=3`) & `test_stateless.py`
+
+**Trạng thái stack (`docker compose -p k5-day14-scaling up -d --build --scale agent=3`):**
+
+```text
+NAME                       SERVICE   STATUS                    PORTS
+k5-day14-scaling-agent-1   agent     Up 12 seconds (healthy)   8000/tcp
+k5-day14-scaling-agent-2   agent     Up 12 seconds (healthy)   8000/tcp
+k5-day14-scaling-agent-3   agent     Up 12 seconds (healthy)   8000/tcp
+k5-day14-scaling-nginx-1   nginx     Up 11 seconds             0.0.0.0:8080->80/tcp, [::]:8080->80/tcp
+k5-day14-scaling-redis-1   redis     Up 23 seconds (healthy)   6379/tcp
+```
 
 **Output `python test_stateless.py`:**
 
 ```text
-# Dán output thực tế từ 05-scaling-reliability/production/test_stateless.py
+============================================================
+Stateless Scaling Demo
+============================================================
+
+Session ID: a720a51f-614a-45fd-8743-291a7552a686
+
+Request 1: [instance-d3bb4c]
+  Q: What is Docker?
+  A: Container là cách đóng gói app để chạy ở mọi nơi. Build once, run anywhere!...
+
+Request 2: [instance-080fb5]
+  Q: Why do we need containers?
+  A: Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ O...
+
+Request 3: [instance-d3bb4c]
+  Q: What is Kubernetes?
+  A: Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận....
+
+Request 4: [instance-410b12]
+  Q: How does load balancing work?
+  A: Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ O...
+
+Request 5: [instance-080fb5]
+  Q: What is Redis used for?
+  A: Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận....
+
+------------------------------------------------------------
+Total requests: 5
+Instances used: {'instance-d3bb4c', 'instance-080fb5', 'instance-410b12'}
+✅ All requests served despite different instances!
+
+--- Conversation History ---
+Total messages: 10
+  [user]: What is Docker?...
+  [assistant]: Container là cách đóng gói app để chạy ở mọi nơi. Build once...
+  [user]: Why do we need containers?...
+  [assistant]: Đây là câu trả lời từ AI agent (mock). Trong production, đây...
+  [user]: What is Kubernetes?...
+  [assistant]: Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã đư...
+  [user]: How does load balancing work?...
+  [assistant]: Đây là câu trả lời từ AI agent (mock). Trong production, đây...
+  [user]: What is Redis used for?...
+  [assistant]: Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã đư...
+
+✅ Session history preserved across all instances via Redis!
 ```
 
 **Giải thích kết quả:**
--
+- 5 request liên tiếp thuộc cùng 1 `session_id` (`a720a51f-614a-45fd-8743-291a7552a686`) được Nginx load balancer phân phối đều sang cả **3 instance khác nhau** (`instance-d3bb4c`, `instance-080fb5`, `instance-410b12`).
+- Khi gọi `GET /chat/{session_id}/history`, toàn bộ **10 messages** (5 câu hỏi + 5 câu trả lời) vẫn còn nguyên vẹn vì mọi instance đều đọc/ghi cùng một nguồn trạng thái chung trên Redis. Nhờ thiết kế stateless, hệ thống có thể scale ngang hoặc thay thế instance lỗi mà không mất phiên người dùng.
 
 ---
 
@@ -360,3 +424,4 @@ referrer-policy: strict-origin-when-cross-origin
 | 2 | CP1 (Part 1) | Chạy thực tế bản develop và điền mục Part 1 vào `MISSION_ANSWERS.md` | Output `curl -i` thực tế (`200 OK`), 6 anti-pattern kèm dòng code đối chiếu và bảng so sánh Develop vs Production | Đối chiếu lại từng dòng code trong `01-localhost-vs-production/develop/app.py` và `production/` |
 | 3 | CP2 (Part 2) | Build 2 Docker image (`develop`, `advanced`), chạy stack Docker Compose 4 service và điền mục Part 2 | Số đo thật (`1.67GB` → `240MB`, giảm `85.6%`), output curl container & Nginx (`200 OK`), sơ đồ kiến trúc và 4 câu trả lời 2.1 | Kiểm tra lại `docker images`, chạy test `/health` và `/ask` qua Nginx rồi `docker compose down` sạch |
 | 4 | CP3 (Part 4) | Chạy thử API Key (`develop`), JWT + Rate Limit (`production`) và điền mục Part 4 | Output `curl -i` thật cho 401, 200, 429 (request thứ 11 bị chặn với `retry-after: 59`, đã che token) và phân tích Cost Guard | Kiểm tra lại logic `auth.py`, `rate_limiter.py`, `cost_guard.py` và xác nhận đã tắt server sạch |
+| 5 | CP4 (Part 5) | Chạy stack scaling (`--scale agent=3`) + `test_stateless.py` và điền mục Part 5 | Output thực tế 5 request phân tán qua 3 instance (`d3bb4c`, `080fb5`, `410b12`), history giữ đủ 10 messages qua Redis, giải thích health/ready/SIGTERM/stateless | Kiểm tra `docker compose ps`, xác nhận kết quả `test_stateless.py` và `docker compose -p k5-day14-scaling down` sạch |
