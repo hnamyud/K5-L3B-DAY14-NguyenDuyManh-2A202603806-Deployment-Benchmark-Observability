@@ -1,4 +1,4 @@
-# Deployment Information — Day 14 Lab
+# Deployment Information (Day 14 Lab)
 
 ## Public URL
 
@@ -6,22 +6,22 @@ https://day14-production-agent-jcok.onrender.com
 
 ## Platform
 
-- **Platform:** Render (Web Service — Existing Docker Image từ Docker Hub build từ [06-lab-complete/Dockerfile](06-lab-complete/Dockerfile))
-- **Redis:** Render Key Value (Redis) cùng region, kết nối qua Internal URL (`REDIS_URL`)
-- **Config file:** [06-lab-complete/render.yaml](06-lab-complete/render.yaml) và [06-lab-complete/Dockerfile](06-lab-complete/Dockerfile)
+- Platform: Render (Web Service chạy Existing Docker Image từ Docker Hub, build từ [06-lab-complete/Dockerfile](06-lab-complete/Dockerfile))
+- Redis: Render Key Value (Redis) cùng region, kết nối qua Internal URL (`REDIS_URL`)
+- Config file: [06-lab-complete/render.yaml](06-lab-complete/render.yaml) và [06-lab-complete/Dockerfile](06-lab-complete/Dockerfile)
 
-## Environment Variables Set (trên Render Dashboard — không lưu secret trong Git)
+## Environment Variables Set (trên Render Dashboard, không lưu secret trong Git)
 
 - `ENVIRONMENT=production`
-- `AGENT_API_KEY` *(set thủ công / generate trên Dashboard, không commit vào repo)*
-- `REDIS_URL` *(Internal Redis URL của Render Key Value)*
+- `AGENT_API_KEY` (đặt trên Dashboard, không commit vào repo)
+- `REDIS_URL` (Internal Redis URL của Render Key Value)
 - `RATE_LIMIT_PER_MINUTE=10`
 - `DAILY_BUDGET_USD=1.0`
-- `PORT` *(Render tự động inject, Dockerfile lắng nghe `${PORT:-8000}`)*
+- `PORT` (Render tự inject, Dockerfile lắng nghe `${PORT:-8000}`)
 
 ## Test Commands (4 lệnh tự kiểm CP6)
 
-Đặt biến môi trường `BASE` và `AGENT_API_KEY` trong terminal trước khi chạy:
+Đặt biến `BASE` và `AGENT_API_KEY` trong terminal trước khi chạy:
 
 ```bash
 export BASE="https://day14-production-agent-jcok.onrender.com"
