@@ -195,19 +195,20 @@ POST /ask (with key) -> 200
 
 | Tiêu chí | `railway.toml` | `render.yaml` |
 | --- | --- | --- |
-| Định dạng & phạm vi | | |
-| Cách khai báo build / start | | |
-| Health check | | |
-| Khai báo biến môi trường & secret | | |
-| Khai báo dịch vụ đi kèm (Redis) | | |
+| **Định dạng & phạm vi** | TOML, cấu hình cho **1 service** đơn lẻ (`[build]`, `[deploy]`) | YAML Blueprint (IaC), khai báo được **cả stack nhiều service** (`services:`) trong 1 file |
+| **Cách khai báo build / start** | `builder = "DOCKERFILE"` hoặc `"NIXPACKS"`, `startCommand` trong `[deploy]` | `runtime: docker` hoặc `runtime: python` kèm `buildCommand`, `startCommand`, `region`, `plan`, `autoDeploy` |
+| **Health check** | `healthcheckPath = "/health"`, `healthcheckTimeout = 30`, kèm `restartPolicyType` / `restartPolicyMaxRetries` | `healthCheckPath: /health` |
+| **Biến môi trường & secret** | Không khai báo trong `railway.toml`; đặt qua Railway Dashboard hoặc CLI (`railway variables set`) | Khai báo trực tiếp mục `envVars:` với `value`, `sync: false` (nhập tay trên dashboard) hoặc `generateValue: true` (Render tự sinh secret) |
+| **Dịch vụ đi kèm (Redis)** | Thêm riêng trên Railway Dashboard/CLI rồi tham chiếu biến `${{Redis.REDIS_URL}}` | Có thể khai báo ngay trong cùng file `render.yaml` (`- type: redis` hoặc Key Value) |
 
 **Nhận xét khác nhau và lý do:**
--
+- `railway.toml` tối giản, tập trung vào build/deploy cho từng service để triển khai nhanh (prototype/MVP), còn hạ tầng và biến môi trường quản lý qua UI/CLI.
+- `render.yaml` theo hướng **Infrastructure as Code (Blueprint)** nên mô tả đầy đủ kiến trúc (web service, Redis, region, plan, `envVars` an toàn với `sync: false`/`generateValue: true`) trong Git để đồng bộ và tái tạo môi trường nhất quán.
 
 ### Exercise 3.3: GCP Cloud Run CI/CD (`03-cloud-deployment/production-cloud-run/`)
 
-*(Mô tả 3–5 dòng pipeline CI/CD trong `cloudbuild.yaml` và cấu hình triển khai trong `service.yaml`)*:
--
+- Pipeline CI/CD trong `cloudbuild.yaml` tự động chạy 4 bước tuần tự (`waitFor`) khi push lên nhánh `main`: **(1) `test`** cài dependency và chạy `pytest` trong container `python:3.11-slim` → **(2) `build`** đóng gói Docker image gắn tag `$COMMIT_SHA` và `latest` (tận dụng `--cache-from`) → **(3) `push`** đẩy image lên Container Registry (`gcr.io/$PROJECT_ID/ai-agent`) → **(4) `deploy`** triển khai lên Cloud Run (`asia-southeast1`) với giới hạn tài nguyên (`512Mi`, `1 CPU`), auto-scale `min-instances=1` (tránh cold start) đến `max-instances=10`, và inject secret từ Google Secret Manager (`--set-secrets`).
+- Song song đó, `service.yaml` mô tả dịch vụ Cloud Run dạng Infrastructure as Code (Knative `Service`): cấu hình `containerConcurrency: 80`, `timeoutSeconds: 60`, đọc `OPENAI_API_KEY` và `AGENT_API_KEY` từ `secretKeyRef`, đồng thời tách rõ `livenessProbe` (`/health`) và `startupProbe` (`/ready`) để đảm bảo zero-downtime deployment.
 
 ---
 
@@ -406,10 +407,25 @@ Total messages: 10
 
 ## Part 6: Final Project — Checklist Deliverable (`check_production_ready.py`) (CP5)
 
-*(Dán phần "📋 Checklist Deliverable" từ output chạy `python check_production_ready.py` đạt `PASS 12/12`)*
-
 ```text
-# Dán output PASS 12/12 tại đây
+================================================================
+  📋 Checklist Deliverable
+     ✅ Dockerfile (multi-stage, < 500 MB)
+     ✅ docker-compose.yml (agent + redis)
+     ✅ .dockerignore
+     ✅ Health check endpoint (GET /health)
+     ✅ Readiness endpoint (GET /ready)
+     ✅ API Key authentication
+     ✅ Rate limiting
+     ✅ Cost guard
+     ✅ Config từ environment variables
+     ✅ Structured logging
+     ✅ Graceful shutdown
+     ✅ Public URL ready (Railway / Render config)
+----------------------------------------------------------------
+  Result: 12/12 tiêu chí đạt · 43/43 checks passed
+  🎉 PASS 12/12 — PRODUCTION READY! Deploy nào!
+================================================================
 ```
 
 ---
@@ -425,3 +441,4 @@ Total messages: 10
 | 3 | CP2 (Part 2) | Build 2 Docker image (`develop`, `advanced`), chạy stack Docker Compose 4 service và điền mục Part 2 | Số đo thật (`1.67GB` → `240MB`, giảm `85.6%`), output curl container & Nginx (`200 OK`), sơ đồ kiến trúc và 4 câu trả lời 2.1 | Kiểm tra lại `docker images`, chạy test `/health` và `/ask` qua Nginx rồi `docker compose down` sạch |
 | 4 | CP3 (Part 4) | Chạy thử API Key (`develop`), JWT + Rate Limit (`production`) và điền mục Part 4 | Output `curl -i` thật cho 401, 200, 429 (request thứ 11 bị chặn với `retry-after: 59`, đã che token) và phân tích Cost Guard | Kiểm tra lại logic `auth.py`, `rate_limiter.py`, `cost_guard.py` và xác nhận đã tắt server sạch |
 | 5 | CP4 (Part 5) | Chạy stack scaling (`--scale agent=3`) + `test_stateless.py` và điền mục Part 5 | Output thực tế 5 request phân tán qua 3 instance (`d3bb4c`, `080fb5`, `410b12`), history giữ đủ 10 messages qua Redis, giải thích health/ready/SIGTERM/stateless | Kiểm tra `docker compose ps`, xác nhận kết quả `test_stateless.py` và `docker compose -p k5-day14-scaling down` sạch |
+| 6 | CP5 (Part 6) | Triển khai toàn bộ `TODO` trong `06-lab-complete/` (config, Redis, auth, rate limit, cost guard, JSON log, graceful shutdown, multi-stage Dockerfile, compose, Railway/Render config) | Hoàn thiện 12 file trong `06-lab-complete/` theo đúng hợp đồng `README.md` | Chạy nguyên bản `python check_production_ready.py` trên Linux POSIX + Docker đạt `PASS 12/12` (`43/43 checks passed`, image `297 MB`, `docker stop` `0.8s`), giữ nguyên không sửa `check_production_ready.py` |
