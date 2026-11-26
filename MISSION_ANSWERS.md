@@ -215,32 +215,101 @@ POST /ask (with key) -> 200
 
 ### Exercise 4.1: API Key Authentication (`04-api-gateway/develop/`)
 
-- **API key được kiểm tra ở đâu:**
+- **API key được kiểm tra ở đâu:** Trong dependency `verify_api_key` (`04-api-gateway/develop/app.py`, dòng 39–54) đọc header `X-API-Key` bằng `APIKeyHeader(name="X-API-Key", auto_error=False)` và gắn vào endpoint `POST /ask` qua `_key: str = Depends(verify_api_key)` (dòng 70). Các endpoint public như `/` và `/health` không gắn dependency này.
 - **Điều gì xảy ra nếu thiếu / sai key:**
-- **Cách rotate key an toàn:**
+  - Thiếu header `X-API-Key` → trả `HTTP 401 Unauthorized` (`Missing API key...`).
+  - Có header nhưng khác `AGENT_API_KEY` → trả `HTTP 403 Forbidden` (`Invalid API key.`).
+- **Cách rotate key an toàn:** Không hardcode key trong code; lưu key trong environment variable / Secret Manager (hỗ trợ danh sách key hợp lệ gồm key cũ + key mới trong thời gian chuyển tiếp → cập nhật client sang key mới → thu hồi key cũ).
 
 **Output `curl -i` (401 không key & 200 có key):**
 
 ```http
-# Dán output curl -i (401) và (200) tại đây
+# Không có header X-API-Key -> 401 Unauthorized
+HTTP/1.1 401 Unauthorized
+date: Thu, 26 Nov 2026 08:15:48 GMT
+server: uvicorn
+content-length: 67
+content-type: application/json
+
+{"detail":"Missing API key. Include header: X-API-Key: <your-key>"}
+```
+
+```http
+# Có header X-API-Key: secret-key-123 -> 200 OK
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 08:15:48 GMT
+server: uvicorn
+content-length: 114
+content-type: application/json
+
+{"question":"Hello","answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé."}
 ```
 
 ### Exercise 4.2 & 4.3: JWT Authentication & Rate Limiting (`04-api-gateway/production/`)
 
-- **Thuật toán rate limiting sử dụng:**
-- **Giới hạn requests/minute (user vs admin):**
-- **Cách phân quyền / bypass limit cho admin:**
+- **Flow JWT (`auth.py`):** Client gọi `POST /auth/token` với `{"username": "student", "password": "demo123"}` để nhận JWT ký bằng `HS256` (chứa `sub`, `role`, `iat`, `exp` = 60 phút), sau đó gửi `Authorization: Bearer <TOKEN_MASKED>` lên `POST /ask`; server xác minh chữ ký stateless qua `verify_token`.
+- **Thuật toán rate limiting sử dụng (`rate_limiter.py`):** **Sliding Window Counter** (dùng `deque` lưu timestamp các request của từng user trong cửa sổ `window_seconds = 60`, loại bỏ timestamp quá 60s trước khi đếm).
+- **Giới hạn requests/minute:**
+  - `user` (`rate_limiter_user`): **10 requests / 60 giây**
+  - `admin` (`rate_limiter_admin`): **100 requests / 60 giây**
+- **Cách phân quyền / bypass limit cho admin:** Trong `app.py` (dòng 141–142), sau khi decode JWT lấy `role = user["role"]`, server chọn limiter theo role (`limiter = rate_limiter_admin if role == "admin" else rate_limiter_user`). Nếu muốn bypass hoàn toàn cho admin thì chỉ cần `if role == "admin": skip check`.
 
 **Output `curl -i` (200 với JWT hợp lệ & 429 khi vượt rate limit — ĐÃ CHE TOKEN):**
 
+```bash
+# Lấy token: POST /auth/token (student / demo123) -> Bearer eyJhbGciOiJIUzI1...[MASKED]
+# Gọi POST /ask lần 1 -> 200 OK:
+```
+
 ```http
-# Dán output curl -i (200) và (429) tại đây (che chuỗi Bearer token)
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 08:15:50 GMT
+server: uvicorn
+content-length: 184
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"question":"Explain JWT","answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé.","usage":{"requests_remaining":9,"budget_remaining_usd":1.6e-05}}
+```
+
+```text
+# Vòng lặp gửi liên tiếp với token của user student (limit 10 req/phút):
+Req 1..10: HTTP/1.1 200 OK
+Req 11:    HTTP/1.1 429 Too Many Requests
+```
+
+```http
+# Response đầy đủ ở Request thứ 11 -> 429 Too Many Requests:
+HTTP/1.1 429 Too Many Requests
+date: Thu, 26 Nov 2026 08:15:51 GMT
+server: uvicorn
+x-ratelimit-limit: 10
+x-ratelimit-remaining: 0
+x-ratelimit-reset: 1795681012
+retry-after: 59
+content-length: 98
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":59}}
 ```
 
 ### Exercise 4.4: Cost Guard
 
 - **Cách thiết kế Cost Guard với Redis:**
+  1. Tạo key theo chu kỳ ngân sách, ví dụ theo tháng `budget:{user_id}:{YYYY-MM}` (hoặc theo ngày `cost:{YYYY-MM-DD}`).
+  2. **Trước khi gọi LLM (`check_budget`):** Đọc tổng chi phí hiện tại từ Redis (`float(r.get(key) or 0)`). Nếu đã đạt/vượt ngưỡng (`current + estimated_cost > budget` hoặc `current >= daily_budget_usd`) → chặn ngay bằng `HTTP 402 Payment Required` (không gọi LLM).
+  3. **Sau khi gọi LLM (`record_cost`):** Tính chi phí thực tế `cost = (input_tokens / 1000) * PRICE_INPUT + (output_tokens / 1000) * PRICE_OUTPUT`, cộng dồn nguyên tử bằng `r.incrbyfloat(key, cost)` và đặt TTL (`r.expire(key, ...)`) để tự reset sang chu kỳ mới.
+  4. Lưu trên **Redis** thay vì RAM để nhiều worker/instance dùng chung một bộ đếm chi phí và không bị mất khi restart.
 - **Tại sao cần cả Rate Limiting lẫn Cost Guard?**
+  - **Rate Limiting** bảo vệ **tốc độ truy cập & tài nguyên server** (chống spam/DDoS, giới hạn số request/phút).
+  - **Cost Guard** bảo vệ **ngân sách tiền (USD)** — vì ngay cả khi user gọi rất chậm (nằm dưới rate limit), họ vẫn có thể gửi prompt cực dài hoặc dùng model đắt tiền làm hóa đơn LLM tăng vọt. Cần cả hai lớp để bảo vệ toàn diện.
 
 ---
 
@@ -290,3 +359,4 @@ POST /ask (with key) -> 200
 | 1 | Tổng quan / CP1–CP8 | Phân tích yêu cầu lab Day 14, lộ trình CP1–CP8 và tạo khung `MISSION_ANSWERS.md` | Tổng hợp rubric, hợp đồng Part 6, lưu ý K5 và file khung trống | Kiểm tra lại đối chiếu với `CHECKPOINTS.md`, `RUBRIC.md`, `SUBMISSION.md` |
 | 2 | CP1 (Part 1) | Chạy thực tế bản develop và điền mục Part 1 vào `MISSION_ANSWERS.md` | Output `curl -i` thực tế (`200 OK`), 6 anti-pattern kèm dòng code đối chiếu và bảng so sánh Develop vs Production | Đối chiếu lại từng dòng code trong `01-localhost-vs-production/develop/app.py` và `production/` |
 | 3 | CP2 (Part 2) | Build 2 Docker image (`develop`, `advanced`), chạy stack Docker Compose 4 service và điền mục Part 2 | Số đo thật (`1.67GB` → `240MB`, giảm `85.6%`), output curl container & Nginx (`200 OK`), sơ đồ kiến trúc và 4 câu trả lời 2.1 | Kiểm tra lại `docker images`, chạy test `/health` và `/ask` qua Nginx rồi `docker compose down` sạch |
+| 4 | CP3 (Part 4) | Chạy thử API Key (`develop`), JWT + Rate Limit (`production`) và điền mục Part 4 | Output `curl -i` thật cho 401, 200, 429 (request thứ 11 bị chặn với `retry-after: 59`, đã che token) và phân tích Cost Guard | Kiểm tra lại logic `auth.py`, `rate_limiter.py`, `cost_guard.py` và xác nhận đã tắt server sạch |
