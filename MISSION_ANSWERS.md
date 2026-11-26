@@ -174,21 +174,21 @@ X-XSS-Protection: 1; mode=block
 
 ### Exercise 3.1 / 3.2: Deploy agent Part 6 (`06-lab-complete/`) lên Cloud
 
-- **Nền tảng chính:** *(Railway / Render)*
-- **Public URL:** `https://...`
+- **Nền tảng chính:** Render (Web Service chạy Docker image từ `06-lab-complete/Dockerfile` + Render Key Value Redis)
+- **Public URL:** https://day14-production-agent-jcok.onrender.com
 - **File chi tiết:** [DEPLOYMENT.md](DEPLOYMENT.md)
 - **Screenshots:**
   - [Dashboard](screenshots/dashboard.png)
   - [Service running](screenshots/running.png)
   - [Test results](screenshots/test.png)
 
-**Kết quả 4 lệnh tự kiểm CP6:**
+**Kết quả 4 lệnh tự kiểm CP6 (chạy trực tiếp trên URL public):**
 
 ```text
-GET  /health         -> 200
-GET  /ready          -> 200
-POST /ask (no key)   -> 401
-POST /ask (with key) -> 200
+GET  /health           -> 200   ({"status":"ok","environment":"production","uptime_seconds":194.5})
+GET  /ready            -> 200   ({"status":"ready","environment":"production"})
+POST /ask (no key)     -> 401
+POST /ask (with key)   -> 200   ({"question":"What is deployment?","answer":"Deployment là quá trình đưa code từ máy bạn lên server để người khác dùng được.","usage":{"input_tokens":4,"output_tokens":19,"cost_usd":1.2e-05}})
 ```
 
 ### So sánh `railway.toml` và `render.yaml`
@@ -442,3 +442,4 @@ Total messages: 10
 | 4 | CP3 (Part 4) | Chạy thử API Key (`develop`), JWT + Rate Limit (`production`) và điền mục Part 4 | Output `curl -i` thật cho 401, 200, 429 (request thứ 11 bị chặn với `retry-after: 59`, đã che token) và phân tích Cost Guard | Kiểm tra lại logic `auth.py`, `rate_limiter.py`, `cost_guard.py` và xác nhận đã tắt server sạch |
 | 5 | CP4 (Part 5) | Chạy stack scaling (`--scale agent=3`) + `test_stateless.py` và điền mục Part 5 | Output thực tế 5 request phân tán qua 3 instance (`d3bb4c`, `080fb5`, `410b12`), history giữ đủ 10 messages qua Redis, giải thích health/ready/SIGTERM/stateless | Kiểm tra `docker compose ps`, xác nhận kết quả `test_stateless.py` và `docker compose -p k5-day14-scaling down` sạch |
 | 6 | CP5 (Part 6) | Triển khai toàn bộ `TODO` trong `06-lab-complete/` (config, Redis, auth, rate limit, cost guard, JSON log, graceful shutdown, multi-stage Dockerfile, compose, Railway/Render config) | Hoàn thiện 12 file trong `06-lab-complete/` theo đúng hợp đồng `README.md` | Chạy nguyên bản `python check_production_ready.py` trên Linux POSIX + Docker đạt `PASS 12/12` (`43/43 checks passed`, image `297 MB`, `docker stop` `0.8s`), giữ nguyên không sửa `check_production_ready.py` |
+| 7 | CP6 (Part 3) | Hướng dẫn deploy Docker Hub → Render (Existing Image) + tạo `DEPLOYMENT.md`, chạy 4 lệnh tự kiểm CP6 và hoàn thiện Part 3 | Xác nhận live URL `https://day14-production-agent-jcok.onrender.com` trả đủ `200 / 200 / 401 / 200`, cập nhật `DEPLOYMENT.md` & `MISSION_ANSWERS.md` (không ghi secret) | Tự triển khai Redis + Web Service trên Render, đặt biến môi trường trên dashboard, tự chụp 3 ảnh lưu vào `screenshots/` |
